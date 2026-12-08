@@ -1,0 +1,258 @@
+# Merging Chromium 159.0.8154.58 into Jatter `main`: plan
+
+Status: plan only; all open questions answered 2026-12-08 (section 6). Nothing on `main` has changed. To run the dry runs below, the upstream tag `159.0.8154.58` was fetched into the local repo (about 4 GB of objects).
+Written 2026-12-08 against `main` at `a50951f0074c1`.
+
+Paths are relative to `src/`.
+
+## Summary
+
+- **Approach:** a real `git merge` of upstream 159 into `main`, with Jatter's exact upstream build (147.0.7727.15) as the merge base. That base comes from one "synthetic" upstream commit (section 2.1). It cuts the conflicts from 2,083 to 540, and it stops changes that exist only on the 147 release branch from leaking into 159.
+- **Mechanical work:** 345 of the 540 conflicts are translation files (about 10,100 hunks), and 13 more are string sources (241 hunks). They are all branding, and a script resolves them (Phase 1).
+- **Real work:**
+  - 182 code and build files with 252 conflict hunks.
+  - 28 files that Jatter patched and upstream deleted or moved. Their hooks must be ported, not dropped.
+  - About 77 Jatter files that include headers that no longer exist in 159.
+  - A storage-encryption API that upstream removed. Jatter uses it to store the browser's copy of the user's encryption key pair (Phase 4).
+- **This Mac can't do it all:** Android and Windows builds need their own hosts.
+
+---
+
+## 1. Where things stand
+
+| | |
+|---|---|
+| `main` | `a50951f0074c1`. Its upstream base is **147.0.7727.15** (`6b5a1b80ccc1e`, 2026-03-19), an early M147 beta build. It never picked up later 147 patches. |
+| Target | **159.0.8154.58**: stable on Mac, Windows and Android since 2026-12-02 (Chromium Dash). The same day, `.59` also went stable on Mac and Windows. iOS stable is `.57`, and Linux is still on 158. The 159 branch already has tags up to `.82`. |
+| Jatter's changes | 1,145 files compared with 147.0.7727.15: 855 modified upstream files, 282 new files, and 8 deleted files. 365 of the modified files are string resources. |
+| Pending work | None. No local or `origin` branch has Jatter work missing from `main`. The only candidate, `origin/jatter-m147-feature-analytics-rag-encryption-fre`, is already in `main` as a patch (`git cherry`). |
+| CI | None for Jatter. `.github/workflows` holds only upstream's `close-pull-request.yml`. |
+| Dependencies | Jatter doesn't change `DEPS`, so 159's `DEPS` and gitlinks are taken as they are. |
+
+## 2. Approach
+
+### 2.1 Merge, with 147.0.7727.15 as the base
+
+By default, git takes as the merge base the commit where upstream cut the 147 branch (`ce01102937348`, 2026-03-09). With that base, git replays the 147 release branch's commits against 159:
+
+- The dry run reports **2,083 conflicts**, and 1,538 of them are in files Jatter never touched. They are 147 cherry-picks that 159 already has in a later form.
+- Worse, a change that exists only on the 147 branch, such as a revert made just for that release, would merge into 159 without a conflict.
+
+**The fix** is to make git compare against the exact upstream build Jatter sits on. Create one synthetic commit whose content is exactly `159.0.8154.58` and whose parents are 147.0.7727.15 and the 159 tag. In history it reads as "upstream moved from 147.0.7727.15 to 159.0.8154.58". When it is merged into `main`, git picks 147.0.7727.15 as the base on its own.
+
+```sh
+U=$(git commit-tree '159.0.8154.58^{tree}' -p 6b5a1b80ccc1e -p 159.0.8154.58 \
+      -m 'Upstream 159.0.8154.58, recorded as the successor of 147.0.7727.15')
+git branch upstream-159-on-147 "$U"   # keep it reachable until the merge is committed
+git merge --no-ff upstream-159-on-147
+```
+
+Dry run result: **540 conflicted paths**. 537 of them are in files Jatter changed, and the other 3 are Jatter-patched files that upstream moved. I checked that `git merge-tree --merge-base=6b5a1b80ccc1e main 159.0.8154.58` gives the same list. The two result trees differ only in the conflict-marker labels.
+
+### 2.2 Why not re-port, as for M143 and M147?
+
+The M143 and M147 moves rebuilt Jatter as new squashed commits on a fresh upstream tag. That approach has three costs:
+- It throws away history and blame.
+- Every move becomes a full re-port.
+- The result has to be put back on `main` with a "take everything from the new branch" merge, as on 2026-12-08.
+
+A merge resolves each conflict once and keeps history. The next milestone repeats the same recipe (section 7).
+
+### 2.3 Work in a second checkout
+
+Doing this in the current checkout would cost a lot:
+- Checking out 159 there rewrites most files.
+- `gclient sync` replaces every dependency.
+- Every `out/` directory has to be rebuilt in full. The last full desktop rebuild took about 3.3 hours.
+
+A second checkout keeps the M147 checkout usable for hotfixes and ongoing work:
+- Use a new directory, `~/SourceCode/jatter/chromium-m159/`, with a copy of `../.gclient`, including `target_os = ["ios"]`.
+- Create `src` as a `git worktree` of the existing repo, so it shares the 54 GB object store. If gclient rejects a worktree, use `git clone --reference` instead.
+- Disk (approved, Q5): roughly 150–200 GB with one desktop debug build and an iOS build. `out/staging_debug` alone is 100 GB today, and 493 GB is free.
+
+---
+
+## 3. Phases
+
+### Phase 0: preparation
+
+1. Agree with the team that Jatter work keeps landing on `main` during the merge, and that it gets merged forward in Phase 6. No freeze is needed.
+2. Create and push `jatter-m147-release` at the current `main`, for M147 hotfixes until M159 ships on every platform.
+3. Set up the second checkout (section 2.3) with branch `jatter-m159-merge` created from `main`. Don't run `gclient sync` yet: the textual merge needs no dependencies.
+
+Exit: the second checkout exists, and the hotfix branch is pushed.
+
+### Phase 1: branding script, before the merge
+
+Write `tools/jatter/rebrand_strings.py`. It rewrites upstream string files (`.grd`, `.grdp`, `.xtb`) into Jatter's branding.
+
+What the dry run shows about M147's 365 rebranded string files:
+- 229 are exactly upstream with `Chromium` replaced by `Jatter`.
+- 82 more are exact once `Chrome` is also replaced by `Jatter`. These are mostly Android and iOS translations and `chrome/app` sources.
+- The remaining 54 use curated rules:
+  - `Google Chrome` becomes `Jatter`.
+  - `ChromeOS`, `Chromebook` and `ChromeLabs` are kept.
+  - `Google Password Manager` becomes `Password Manager`.
+  - A few strings keep `Chrome` on purpose, for example some autofill sensitive-info strings.
+  - Jatter adds its own entries, such as `<part file="jatter_omnibox_strings.grdp" />` in `components/components_strings.grd`.
+
+Acceptance test: run the script on the upstream 147.0.7727.15 version of the 365 files. The output must equal `main` exactly, or every difference must be an explicit exception in the script. Commit the script to `main` before the merge, so both lines have it.
+
+The script must run over every string file in the rebranded directories, not only the 365. Upstream 159 adds 18 new `.grd`/`.grdp` files, and `extensions/strings/extensions_chromium_strings.grdp` alone has 6 `Chromium` mentions.
+
+Exit: the script reproduces M147's branding from upstream 147.
+
+### Phase 2: the merge itself (textual)
+
+Run the commands in section 2.1 on `jatter-m159-merge`, then resolve conflicts in this order:
+
+1. **345 `.xtb` translation files** (about 10,100 hunks): take 159's version (`git checkout --theirs -- <files>`), then run the script. Resolve none of them by hand.
+2. **13 `.grd`/`.grdp` string sources** (241 hunks): take 159's version and run the script. Then re-add Jatter's non-branding edits. Comparing `main` with "script applied to upstream 147" lists those edits.
+3. **Branding assets** (4 binary files and 2 icon manifests in conflict): keep Jatter's versions. 159 also adds two Windows icons that won't conflict but would ship Chromium artwork: `chrome/app/theme/chromium/win/isolated.ico` and `omnibox_everywhere.ico`. Both need Jatter artwork.
+4. **`chrome/VERSION`**: `159.111.8154.58`, meaning `MAJOR=159`, `MINOR=111`, `BUILD=8154`, `PATCH=58` (decided, Q2). The catch-up merge in Phase 6 sets `PATCH` to that upstream patch. `build/util/android_chrome_version.py` also conflicts: keep Jatter's customization.
+5. **Code and build conflicts** (182 files, 252 hunks). The split by platform, for all 195 non-translation conflicts including string sources:
+
+   | Area | Files | Hunks |
+   |---|---|---|
+   | Desktop and shared C++, GN, WebUI | 88 | 135 |
+   | Android (Java, XML, GN, `android_chrome_strings.grd`) | 55 | 109 |
+   | iOS | 34 | 85 |
+   | Windows installer and updater | 9 | 9 |
+   | Shared string sources | 9 | 155 |
+
+   Most files have 1 to 4 hunks. The largest code conflicts:
+   - `chrome/common/url_constants.h` (14 hunks).
+   - `chrome/test/BUILD.gn` (6).
+   - `chrome/android/java/res/xml/main_preferences.xml` (5).
+   - `browser_coordinator.mm` on iOS (4).
+   - Omnibox (`omnibox_view_views.cc`, `omnibox_edit_model.cc`, `location_bar_view.cc`, `autocomplete_*.cc`).
+   - `chrome_browser_main_extra_parts_profiles.cc` and `browser_prefs.cc`.
+6. **28 files Jatter patched that upstream deleted or moved.** Port each Jatter change to its new home. Never accept a deletion without finding where the code went. See section 4.
+7. **About 326 modified upstream files that merged cleanly.** A clean merge isn't necessarily correct. After the merge, run `git diff 159.0.8154.58 HEAD -- <file>` and read each file's Jatter changes in their new context.
+
+Commit the merge once no conflict markers remain (check with `git diff --check` and a grep for `<<<<<<<`), even if the tree doesn't build yet. Build fixes go in follow-up commits on the same branch, which keeps the merge commit reviewable.
+
+Exit: the merge commit has no markers, and every modify/delete in section 4 has a recorded new home.
+
+### Phase 3: make it build
+
+1. Run `gclient sync` in the second checkout. `DEPS` is upstream 159's.
+2. Create `out/staging_debug` (and `out/debug`) from the current args, **minus the Xcode 27 workarounds**:
+   - `use_clang_modules=false` and the MacOSX 26.5 SDK path.
+   - On iOS: the `-fno-cxx-modules` `cc_wrapper` and `fatal_linker_warnings=false`.
+
+   159's official macOS SDK is 27.0, and its module-map bucket `[2600, 3000)` covers Xcode 27. Add a workaround back only if a build proves it is still needed.
+3. Fix compile breaks. 77 Jatter files include 262 headers that don't exist in 159 (generated and `third_party` headers excluded). The main groups:
+   - **Desktop browser plumbing:** `browser_list.h` and `browser_finder.h`, used by the RAG ingestion service, the RAG page action controller, `location_bar_view.cc` and `site_settings_handler.cc`. Also `browser_navigator_params.h`, which moved under `chrome/browser/ui/navigator/`.
+   - **The old page-action framework:** `page_action_icon_controller.h`, `page_action_icon_view.h` and `ai_mode_page_action_icon_view.h`. These carry the Ask Jatter AI Mode button hook and the RAG page action.
+   - **`components/os_crypt/sync`:** removed upstream. Jatter's token storage on desktop and iOS uses it, and so does `browser_prefs.cc`. See Phase 4.
+   - **iOS:** `intelligence/bwg/*`, reader mode and `dom_distiller`, lens overlay availability, `profile_keyed_service_factory_ios.h`, and the legacy table view styler.
+   - **Others:** `components/omnibox/browser/suggestion_answer.h`, `history_embeddings`, `plus_addresses` features, `optimization_guide` prefs, `subscription_eligibility`, and `profile_password_store_factory.h`.
+4. Build in this order: desktop Mac (`chrome`, `unit_tests`, `components_unittests`, `browser_tests`), then the iOS simulator (`ios/chrome/app:chrome` plus the Jatter test targets). Once those build, Max (Android) and Maksim (Windows) resolve, build and test their platforms on their own hosts, on the same branch (decided, Q4). In Phase 2, leave their conflicts for them unless the fix is mechanical, as with strings and branding.
+
+Exit: every platform builds.
+
+### Phase 4: upgrade compatibility
+
+1. **Encryption key pair** (decided, Q3). `JatterTokenStorage` (`chrome/browser/jatter/jatter_token_storage.cc` and `ios/chrome/browser/jatter/jatter_token_storage.mm`) stores the browser's copy of the client-side encryption private key and signature, encrypted with `OSCrypt` (sync), in the `enc_private_key` and `enc_signature` pref fields. 159 removed that API.
+   - This is not the only copy. The web app sends the key and signature through `SendPrivateKey` and `SendPrivateKeySignature` (`chrome/browser/jatter/jatter.mojom`) and keeps its own copy in its vault. Signed-in accounts also have server-side copies protected by password, recovery code or PIN (`beacon_development/webapp/src/platform/keys/keyManager.ts`).
+   - What a lost browser copy costs: pages and visits still upload, but without their encrypted fields (`rag_ingestion_network_client.cc`, `jatter_firebase_client.cc`). That lasts until the web app sends the key again, which today happens only at sign-in, unlock or start-over. The web app's maintenance encrypts what was stored without a key once it has the key.
+   - **Port** to `components/os_crypt/async`, using the providers that read the same secret as OSCrypt sync: `keychain_key_provider` on Mac and iOS, and `dpapi_key_provider` on Windows. Check what Android's OSCrypt did in 147 before choosing its path.
+   - **Prove** that data written by an M147 build still decrypts (step 2).
+   - **Safety net (web app change):** in `beacon_development/webapp`, send the valid key whenever the app loads inside the Jatter browser, not only at sign-in, unlock or start-over. For example, call `sendValidKeyToHost` once the key state is valid on load. A browser copy lost for any reason then heals the next time the user opens Jatter. Ship it before or with the M159 browser.
+   - Never sign users out to recover the key: anonymous users can't sign back into an anonymous account.
+2. **Upgrade test on each platform:** create a profile with the current M147 build, then open it with the M159 build. Check that:
+   - the user is still signed in, with the same uid;
+   - the key pair is present, and encrypted RAG data is still readable;
+   - site-learning permissions, the analytics queue and Jatter prefs (such as `jatter.omnibox.enter_default`) are intact;
+   - the first-run experience isn't shown again.
+3. **Version numbers:** Android version codes must be higher than the shipped M147 codes (Jatter customizes `build/util/android_chrome_version.py`). The same goes for the Mac and iOS bundle versions.
+
+Exit: the upgrade tests pass, and the web app's re-send safety net has shipped.
+
+### Phase 5: tests
+
+1. **Jatter's own tests:**
+   - Desktop: `jatter_unittests`, `jatter_core_unittests`, `rag_ingestion_core_unittests`, the omnibox Jatter tests in `components_unittests` (`--gtest_filter='Jatter*'`), and `browser_tests` with `RagIngestionBrowserTest.*` and `JatterOmnibox*`.
+   - iOS: `ios_rag_ingestion_unittests`, `ios_jatter_omnibox_unittests`, and the Jatter settings unit tests.
+   - Android, on an Android host: `JatterAiPreferenceFragmentTest` and `JatterSuggestionProcessorUnitTest`.
+2. **Upstream tests:** compare only Jatter on against Jatter off. Broad upstream filters already fail heavily on M147 for unrelated reasons. Re-check the fixtures listed in the "On by default" addendum of `docs/jatter/omnibox-ask-jatter-plan.md`.
+3. **`testing/variations/fieldtrial_testing_config.json`:** Jatter builds apply this file because they have no variations server. Diff it from 147 to 159 for features that touch Jatter's surfaces: omnibox, composebox, AI Mode, NTP, first run and settings. New Google AI entry points may come on by default.
+4. **Manual end-to-end check** on Mac with a throwaway profile:
+   - first run, and sign-in token handoff from the web app;
+   - RAG ingestion and login-wall detection;
+   - visit upload;
+   - Ask Jatter: the row, the shortcut, `@jatter`, and the AI Mode button;
+   - the settings pages, which upstream rewrote in Lit;
+   - shared links opening the app;
+   - a branding sweep: About page, menus, dialogs, installer or DMG name, and bundle IDs.
+
+Exit: Jatter tests pass on every platform, and on/off diffs show no new failures.
+
+### Phase 6: land and push
+
+1. Merge the latest `main` into `jatter-m159-merge`, to pick up M147 work that landed in the meantime.
+2. Catch up to the newest 159 patch (decided, Q1). Later 159 tags build on `.58`, so `git merge 159.0.8154.<n>` is a small merge and needs no synthetic commit.
+3. **Push in steps.** The new upstream objects are about 4 GB (the fetch grew `.git` from 50 to 54 GB), and GitHub rejects pushes over 2 GB.
+   - First push upstream history to a temporary branch in several pushes: a few commits along `159.0.8154.58`'s first-parent history, each under 2 GB.
+   - Then push `jatter-m159-merge`.
+   - Delete the temporary branch afterwards.
+
+   No force push is needed. I couldn't check whether the GitHub repo is a fork of a Chromium mirror (`gh` isn't installed here). That doesn't change the procedure.
+4. Fast-forward `main` to `jatter-m159-merge`. Keep `jatter-m147-release` until M159 ships on every platform.
+
+---
+
+## 4. Files Jatter patched that upstream deleted or moved
+
+Each one needs its Jatter change ported. The ones that matter most:
+
+| File in 147 | Jatter change | In 159 |
+|---|---|---|
+| `chrome/browser/ui/tab_helpers.cc` | +12: attaches `RagIngestionTabHelper` (not in Incognito), `JatterAnalyticsTabHelper` and `JatterTabHelper` | Gone. Tab helpers are now attached from `chrome/browser/ui/tabs/tab_features.cc`. **If this is dropped, RAG ingestion and analytics stop and nothing fails to compile.** Check Android's attach path too. |
+| `chrome/browser/ui/browser_navigator.cc` | +18 | Moved to `chrome/browser/ui/navigator/browser_navigator.cc` |
+| `chrome/browser/ui/views/location_bar/ai_mode_page_action_icon_view.cc` | +15: Ask Jatter AI Mode button hook | Gone (new page-action framework) |
+| `chrome/browser/ui/views/page_action/page_action_icon_controller.cc` | +12 | Gone (new page-action framework) |
+| `chrome/browser/resources/settings/ai_page/ai_page.html` and 5 more settings `.html` files | +44 in `ai_page.html`; small edits in about, icons, personalization and menu | Settings moved to Lit templates (`*.html.ts`). Rewrite, don't merge. |
+| `components/privacy_sandbox_chrome_strings.grdp` | branding (+30/−30) | Gone; check where the strings went |
+| `ios/chrome/browser/flags/ios_chrome_flag_descriptions.cc` | +7: Ask Jatter iOS flag | Find the new home of the flag descriptions |
+| `ios/chrome/browser/ntp/ui_bundled/new_tab_page_header_view_controller.mm` | +1 | Gone |
+| `components/os_crypt/sync/BUILD.gn` | +1 visibility | Removed with the component (Phase 4) |
+| `chrome/installer/util/util_constants.cc` | +1/−1 | Gone (only the `.h` remains) |
+| 9 Android files: `privacy_sandbox` fragments, `SyncPromoController`, `LocationBarFocusScrimHandler` and their tests | branding and small UI edits | Gone; owners decide |
+| 4 assets: `webstore_icon_24.png` (100% and 200%) and the Safari import PDFs on iOS | Jatter artwork | Upstream dropped them; probably nothing to do |
+
+## 5. Risks
+
+1. **Hooks silently lost** when a file was deleted or moved, as with `tab_helpers.cc`. This causes no compile error. Mitigation: the section 4 checklist, `RagIngestionBrowserTest.*`, and the manual check.
+2. **The browser loses its copy of the key pair on update** if the `OSCrypt` port can't read M147 data. Uploads then lack encrypted fields until the web app sends the key again. Mitigation: a port that reads the same secret, the upgrade test, and the web app re-sending the key on load (Phase 4, Q3).
+3. **Behaviour changes without conflicts** in the upstream areas Jatter patches most: omnibox, AI Mode and composebox, NTP, first run, and settings (now Lit). The testing config may also turn on new upstream features.
+4. **Android and Windows can't be built on this Mac.** Max (Android) and Maksim (Windows) handle them on their own hosts (Q4). Their work starts once the shared parts build, which puts them on the critical path.
+5. **Branding leaks** from new upstream strings, files and icons (Phase 1 and Phase 2 step 3).
+6. **`main` moves during the work.** Handled by the forward merge in Phase 6.
+7. **GitHub's push size limit.** Handled by pushing in steps (Phase 6).
+
+## 6. Decisions (answered 2026-12-08)
+
+- **Q1. Exact target.** **Decided 2026-12-08:** do all the merge work against `159.0.8154.58`. Just before release, merge the newest 159 patch on top (Phase 6 step 2, no longer optional). For context: `.59` went stable on desktop the same day, iOS stable is `.57`, and the 159 branch has tags up to `.82`.
+- **Q2. Version numbers after the move.** **Decided 2026-12-08:** `MINOR` stays Jatter's release number (111 at the merge; it still bumps for each Jatter release), and `PATCH` equals upstream's patch. The merge produces `159.111.8154.58`, and the catch-up merge produces `159.111.8154.<n>`. A rebuild on the same upstream patch bumps `MINOR`, not `PATCH`. Android version codes (`(BUILD × 1000 + PATCH) × 100 + JATTER_VERSION_OFFSET`) stay above M147's because `BUILD` rises from 7727 to 8154.
+- **Q3. Key-pair fallback.** **Decided 2026-12-08:** port to 159's same-secret providers (Keychain, DPAPI) and test that M147 data decrypts. As a safety net, change the web app to send the valid key whenever it loads inside the Jatter browser. Never sign users out to recover it. Details in Phase 4 step 1.
+- **Q4. Who builds and tests Android and Windows.** **Decided 2026-12-08:** the platform owners do, on their own hosts and on the same `jatter-m159-merge` branch. Max takes Android: 55 conflicted files (109 hunks) and 9 files upstream deleted. Maksim takes Windows: 9 installer files (9 hunks) and 1 deleted file. Desktop Mac, shared code and iOS are resolved, built and tested on the Mac first, so the shared parts are settled before they start.
+- **Q5. Resources.** **Decided 2026-12-08:** both are approved. Use a second checkout (a `git worktree` sharing the existing object store). Expect roughly 150–200 GB with one desktop debug build and an iOS build; `out/staging_debug` alone is 100 GB today, and 493 GB is free. Push the full upstream history (about 4 GB) to GitHub in steps under 2 GB each (Phase 6 step 3).
+
+## 7. Next milestone: the same recipe
+
+Merge the next upstream tag the same way. Create a synthetic commit whose content is the new tag and whose parents are the upstream tag `main` currently sits on and the new tag. Then merge it. The base is then exactly the build Jatter is on, and the branding script handles the strings again.
+
+## Appendix: reproducing the numbers
+
+```sh
+git fetch --no-tags https://chromium.googlesource.com/chromium/src \
+    +refs/tags/159.0.8154.58:refs/tags/159.0.8154.58
+# Default base (147 branch point): 2,083 conflicted paths
+git merge-tree --write-tree --name-only --messages main 159.0.8154.58
+# Base = 147.0.7727.15: 540 conflicted paths
+git merge-tree --write-tree --name-only --messages --merge-base=6b5a1b80ccc1e main 159.0.8154.58
+# Jatter's changes on top of upstream
+git diff --stat 6b5a1b80ccc1e main
+```
