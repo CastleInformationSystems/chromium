@@ -95,7 +95,7 @@
 #include "chrome/browser/preloading/prerender/prewarm_tab_helper.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_key.h"
-#include "chrome/browser/rag_ingestion/rag_ingestion_tab_helper.h"
+#include "chrome/browser/rag_ingestion/rag_ingestion_tab_helper.h"  // nogncheck
 #include "chrome/browser/resource_coordinator/tab_helper.h"
 #include "chrome/browser/sessions/session_tab_helper_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"

@@ -11,8 +11,12 @@
 
 JatterAuthorizationImpl::JatterAuthorizationImpl(
     content::RenderFrameHost& rfh,
-    mojo::PendingReceiver<jatter::mojom::JatterAuthorization> receiver)
-    : content::DocumentService<jatter::mojom::JatterAuthorization>(rfh, std::move(receiver)) {}
+    mojo::PendingReceiver<jatter::mojom::JatterAuthorization> receiver,
+    base::SelfDeletingPassKey key)
+    : content::DocumentService<jatter::mojom::JatterAuthorization>(
+          rfh,
+          std::move(receiver),
+          key) {}
 
 JatterAuthorizationImpl::~JatterAuthorizationImpl() = default;
 

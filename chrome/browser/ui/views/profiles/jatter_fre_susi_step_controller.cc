@@ -26,10 +26,10 @@ void JatterFreSusiStepController::Show(
     StepSwitchFinishedCallback step_shown_callback,
     bool reset_state) {
   // Start observing the WebContents to catch the live URL redirect later
-  Observe(host()->GetPickerContents());
+  Observe(host().GetPickerContents());
 
   // Load the local WebUI prompt first
-  host()->ShowScreenInPickerContents(
+  host().ShowScreenInPickerContents(
       GURL("chrome://intro/susi"),
       base::BindOnce(&JatterFreSusiStepController::OnSusiPromptLoaded,
                      weak_ptr_factory_.GetWeakPtr(),
@@ -40,7 +40,7 @@ void JatterFreSusiStepController::OnSusiPromptLoaded(
     StepSwitchFinishedCallback step_shown_callback) {
   std::move(step_shown_callback.value()).Run(true);
 
-  content::WebUI* web_ui = host()->GetPickerContents()->GetWebUI();
+  content::WebUI* web_ui = host().GetPickerContents()->GetWebUI();
   if (web_ui) {
     web_ui->AddMessageHandler(std::make_unique<JatterSusiHandler>(
         base::BindOnce(&JatterFreSusiStepController::OnSusiChoice,
@@ -61,7 +61,7 @@ void JatterFreSusiStepController::OnSusiChoice(bool sign_in_clicked) {
   GURL sign_in_url = base_url.Resolve("/sign_in?fre=true");
 
   content::NavigationController::LoadURLParams params(sign_in_url);
-  host()->GetPickerContents()->GetController().LoadURLWithParams(params);
+  host().GetPickerContents()->GetController().LoadURLWithParams(params);
 }
 
 void JatterFreSusiStepController::DidStartNavigation(
@@ -75,14 +75,14 @@ void JatterFreSusiStepController::DidStartNavigation(
     
     // Success: Advance to Step 3
     if (target_url.path() == "/sign_in/complete") {
-      host()->GetPickerContents()->Stop();
-      
+      host().GetPickerContents()->Stop();
+
       // --- NEW: Parse the subscriber flag and save to Prefs ---
       std::string is_subscriber_str;
       if (net::GetValueForKeyInQuery(target_url, "subscriber", &is_subscriber_str) && 
           is_subscriber_str == "true") {
         Profile* profile = Profile::FromBrowserContext(
-            host()->GetPickerContents()->GetBrowserContext());
+            host().GetPickerContents()->GetBrowserContext());
         if (profile) {
           profile->GetPrefs()->SetBoolean(prefs::kJatterIsPlusSubscriber, true);
         }
@@ -97,8 +97,8 @@ void JatterFreSusiStepController::DidStartNavigation(
     } 
     // Cancel: Go back to the native Step 2 prompt
     else if (target_url.path() == "/sign_in/cancel") {
-      host()->GetPickerContents()->Stop();
-      
+      host().GetPickerContents()->Stop();
+
       // Safely escape the observer stack before reloading the WebUI
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE,
@@ -109,7 +109,7 @@ void JatterFreSusiStepController::DidStartNavigation(
 }
 
 void JatterFreSusiStepController::ReloadLocalSusiPrompt() {
-  host()->ShowScreenInPickerContents(
+  host().ShowScreenInPickerContents(
       GURL("chrome://intro/susi"),
       base::BindOnce(&JatterFreSusiStepController::OnSusiPromptLoaded,
                      weak_ptr_factory_.GetWeakPtr(),
@@ -120,5 +120,5 @@ void JatterFreSusiStepController::ReloadLocalSusiPrompt() {
 
 void JatterFreSusiStepController::OnNavigateBackRequested() {
   // Return to Step 1
-  NavigateBackInternal(host()->GetPickerContents());
+  NavigateBackInternal(host().GetPickerContents());
 }

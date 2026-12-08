@@ -33,7 +33,7 @@ void JatterFrePlusStepController::Show(StepSwitchFinishedCallback step_shown_cal
     return;
   }
 
-  host()->ShowScreenInPickerContents(
+  host().ShowScreenInPickerContents(
       GURL("chrome://intro/plus"),
       base::BindOnce(&JatterFrePlusStepController::OnPlusPageLoaded,
                      weak_ptr_factory_.GetWeakPtr(),
@@ -42,7 +42,7 @@ void JatterFrePlusStepController::Show(StepSwitchFinishedCallback step_shown_cal
 
 void JatterFrePlusStepController::OnPlusPageLoaded(StepSwitchFinishedCallback step_shown_callback) {
   std::move(step_shown_callback.value()).Run(true);
-  content::WebUI* web_ui = host()->GetPickerContents()->GetWebUI();
+  content::WebUI* web_ui = host().GetPickerContents()->GetWebUI();
   if (web_ui) {
     web_ui->AddMessageHandler(std::make_unique<JatterPlusHandler>(
         base::BindOnce(&JatterFrePlusStepController::OnPlusChoice,
@@ -63,5 +63,5 @@ void JatterFrePlusStepController::OnPlusChoice(bool get_plus_clicked) {
 }
 
 void JatterFrePlusStepController::OnNavigateBackRequested() {
-  NavigateBackInternal(host()->GetPickerContents());
+  NavigateBackInternal(host().GetPickerContents());
 }

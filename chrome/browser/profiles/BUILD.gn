@@ -802,6 +802,7 @@ source_set("profiles_extra_parts_impl") {
     "//chrome/browser/hid",
     "//chrome/browser/history",
     "//chrome/browser/history_clusters",
+    "//chrome/browser/jatter",
     "//chrome/browser/jatter/analytics",
     "//chrome/browser/language",
     "//chrome/browser/language_detection",

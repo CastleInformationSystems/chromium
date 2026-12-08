@@ -1,5 +1,5 @@
-import("//mojo/public/tools/bindings/mojom.gni")
 import("//build/config/jatter_args.gni")
+import("//mojo/public/tools/bindings/mojom.gni")
 import("//testing/test.gni")
 
 if (is_android) {
@@ -16,7 +16,7 @@ config("jatter_env_config") {
     defines = [ "JATTER_DEVELOPMENT_MODE" ]
   } else if (jatter_build_environment == "staging") {
     defines = [ "JATTER_STAGING_MODE=1" ]
-  } else { # Production
+  } else {  # Production
     defines = [ "JATTER_PRODUCTION_MODE" ]
   }
 }
@@ -45,25 +45,48 @@ source_set("jatter_encryption") {
   ]
 }
 
+# The browser's copy of the Jatter tokens and key pair, without its Profile
+# glue (jatter_token_storage_profile.cc, in :jatter), so that jatter_unittests
+# can link it without the browser.
+source_set("token_storage") {
+  sources = [
+    "jatter_token_storage.cc",
+    "jatter_token_storage.h",
+  ]
+
+  public_deps = [ "//base" ]
+
+  deps = [
+    ":jatter_encryption",
+    "//chrome/common:constants",
+    "//components/os_crypt/async/browser",
+    "//components/os_crypt/async/common",
+    "//components/prefs",
+  ]
+}
+
 source_set("jatter") {
   sources = [
     "jatter_authorization_impl.cc",
     "jatter_authorization_impl.h",
     "jatter_environment.h",
-    "jatter_token_storage.cc",
-    "jatter_token_storage.h",
-    "jatter_firebase_client_factory.h",
-    "jatter_firebase_client_factory.cc",
     "jatter_firebase_client.cc",
     "jatter_firebase_client.h",
-    "jatter_tab_helper.h",
+    "jatter_firebase_client_factory.cc",
+    "jatter_firebase_client_factory.h",
     "jatter_tab_helper.cc",
+    "jatter_tab_helper.h",
+    "jatter_token_storage_profile.cc",
   ]
 
   deps = [
     ":jatter_encryption",
     ":jatter_mojom",
     "//base",
+    "//chrome/browser:browser_process",
+    "//chrome/browser/history",
+    "//chrome/browser/profiles:profile",
+    "//components/pref_registry",
     "//content/public/browser",
     "//crypto",
     "//mojo/public/cpp/bindings",
@@ -74,36 +97,53 @@ source_set("jatter") {
     ":jatter_encryption",
     ":jatter_mojom",
     ":jatter_timing",
+    ":token_storage",
   ]
 
   public_configs = [ ":jatter_env_config" ]
 
   # --- Android FRE JNI Bridge ---
   if (is_android) {
-    sources += [
-      "android/jatter_fre_bridge.cc",
-    ]
+    sources += [ "android/jatter_fre_bridge.cc" ]
     deps += [
       "//chrome/android:chrome_jni_headers",
-      "//chrome/browser/profiles:profile",
       "//components/prefs",
     ]
   }
 }
 
-# 2. Standalone unit test binary (links only pure crypto and gtest runner)
+# 2. Standalone unit test binary (links no Profile, content or browser)
 test("jatter_unittests") {
   sources = [
     "encryption/jatter_encryptor_unittest.cc",
     "jatter_active_stopwatch_unittest.cc",
+    "jatter_token_storage_unittest.cc",
   ]
 
   deps = [
     ":jatter_encryption",
     ":jatter_timing",
+    ":token_storage",
     "//base",
     "//base/test:run_all_unittests",
     "//base/test:test_support",
+    "//chrome/common:constants",
+    "//components/os_crypt/async/browser",
+    "//components/os_crypt/async/browser:key_provider_interface",
+    "//components/os_crypt/async/browser:test_support",
+    "//components/os_crypt/async/common",
+    "//components/prefs",
+    "//components/prefs:test_support",
     "//testing/gtest",
   ]
+
+  if (is_mac) {
+    deps += [
+      "//components/os_crypt/async/browser:keychain_key_provider",
+      "//components/os_crypt/common:switches",
+    ]
+  }
+  if ((is_posix || is_fuchsia) && !is_apple) {
+    deps += [ "//components/os_crypt/async/browser:posix_key_provider" ]
+  }
 }

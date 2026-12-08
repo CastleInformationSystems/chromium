@@ -225,6 +225,7 @@ source_set("impl") {
       "//chrome/browser/custom_handlers",
       "//chrome/browser/extensions",
       "//chrome/browser/headless:command_processor",
+      "//chrome/browser/jatter",
       "//chrome/browser/lifetime",
       "//chrome/browser/obsolete_system",
       "//chrome/browser/prefs",

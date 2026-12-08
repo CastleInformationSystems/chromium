@@ -1,7 +1,9 @@
 #ifndef CHROME_BROWSER_UI_VIEWS_RAG_INGESTION_RAG_INGESTION_BUBBLE_VIEW_H_
 #define CHROME_BROWSER_UI_VIEWS_RAG_INGESTION_RAG_INGESTION_BUBBLE_VIEW_H_
 
-#include "chrome/browser/ui/views/location_bar/location_bar_bubble_delegate_view.h"
+// nogncheck: see the TODO(jatter-m159) in
+// chrome/browser/rag_ingestion/BUILD.gn.
+#include "chrome/browser/ui/views/location_bar/location_bar_bubble_delegate_view.h"  // nogncheck
 #include "content/public/browser/web_contents.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/views/bubble/bubble_anchor.h"

@@ -576,7 +576,8 @@
     "includes": [4100],
   },
   "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/intro/resources.grd": {
-    "META": {"sizes": {"includes": [80],}},
+    # Jatter: 100 (upstream 80) for the Jatter first-run pages.
+    "META": {"sizes": {"includes": [100],}},
     "includes": [4110],
   },
   "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/iwa_dev/resources.grd": {

@@ -31,7 +31,7 @@
 #include "chrome/browser/rag_ingestion/rag_ingestion_service.h"
 #include "chrome/browser/rag_ingestion/rag_ingestion_service_factory.h"
 #include "chrome/browser/rag_ingestion/rag_ingestion_tab_helper.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -238,7 +238,7 @@ class RagIngestionBrowserTest : public InProcessBrowserTest {
   }
 
   RagIngestionService* service() {
-    return RagIngestionServiceFactory::GetForProfile(browser()->profile());
+    return RagIngestionServiceFactory::GetForProfile(browser()->GetProfile());
   }
 
   GURL Url(const std::string& host, const std::string& path) {
@@ -377,7 +377,7 @@ IN_PROC_BROWSER_TEST_F(RagIngestionBrowserTest, DeniedSiteIsNotChecked) {
 }
 
 IN_PROC_BROWSER_TEST_F(RagIngestionBrowserTest, NotAttachedToIncognito) {
-  Browser* incognito = CreateIncognitoBrowser();
+  BrowserWindowInterface* incognito = CreateIncognitoBrowser();
   ASSERT_TRUE(ui_test_utils::NavigateToURL(incognito, Url("mail.test", "/inbox")));
   EXPECT_FALSE(RagIngestionTabHelper::FromWebContents(
       incognito->tab_strip_model()->GetActiveWebContents()));
@@ -590,14 +590,14 @@ class RagIngestionPermissionSyncBrowserTest : public RagIngestionBrowserTest {
   }
 
   void SignInToJatter(const std::string& uid) {
-    JatterTokenStorage::GetOrCreate(browser()->profile())
+    JatterTokenStorage::GetOrCreate(browser()->GetProfile())
         ->SetTokens(FakeIdToken(uid), "refresh-" + uid);
   }
 
   // Whether the backend has confirmed every choice made here.
   bool AllSent() {
     return browser()
-        ->profile()
+        ->GetProfile()
         ->GetPrefs()
         ->GetDict(rag_ingestion::kPendingPermissionWritesPref)
         .empty();
@@ -758,7 +758,7 @@ IN_PROC_BROWSER_TEST_F(RagIngestionPermissionSyncBrowserTest,
 IN_PROC_BROWSER_TEST_F(RagIngestionPermissionSyncBrowserTest,
                        SettingUnderAnotherAddressIsMoved) {
   HostContentSettingsMap* map =
-      HostContentSettingsMapFactory::GetForProfile(browser()->profile());
+      HostContentSettingsMapFactory::GetForProfile(browser()->GetProfile());
   map->SetContentSettingDefaultScope(GURL("http://www.old.example/"), GURL(),
                                      ContentSettingsType::RAG_INGESTION,
                                      CONTENT_SETTING_BLOCK);

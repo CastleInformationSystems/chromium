@@ -149,7 +149,7 @@ JatterFreHistoryStepController::JatterFreHistoryStepController(
 JatterFreHistoryStepController::~JatterFreHistoryStepController() = default;
 
 void JatterFreHistoryStepController::Show(StepSwitchFinishedCallback step_shown_callback, bool reset_state) {
-  host()->ShowScreenInPickerContents(
+  host().ShowScreenInPickerContents(
       GURL("chrome://intro/history"),
       base::BindOnce(&JatterFreHistoryStepController::OnHistoryPageLoaded,
                      weak_ptr_factory_.GetWeakPtr(),
@@ -158,7 +158,7 @@ void JatterFreHistoryStepController::Show(StepSwitchFinishedCallback step_shown_
 
 void JatterFreHistoryStepController::OnHistoryPageLoaded(StepSwitchFinishedCallback step_shown_callback) {
   std::move(step_shown_callback.value()).Run(true);
-  content::WebUI* web_ui = host()->GetPickerContents()->GetWebUI();
+  content::WebUI* web_ui = host().GetPickerContents()->GetWebUI();
   if (web_ui) {
     web_ui->AddMessageHandler(std::make_unique<JatterHistoryHandler>(
         base::BindOnce(&JatterFreHistoryStepController::OnHistoryChoice,
@@ -175,9 +175,9 @@ void JatterFreHistoryStepController::OnHistoryChoice(
               << base::UTF16ToUTF8(source_profile.importer_name);
 
     Profile* target_profile = Profile::FromBrowserContext(
-        host()->GetPickerContents()->GetBrowserContext());
+        host().GetPickerContents()->GetBrowserContext());
 
-   // 1. Define all the items we ideally want to import
+    // 1. Define all the items we ideally want to import
     uint16_t desired_items = user_data_importer::HISTORY |
                              user_data_importer::FAVORITES |
                              user_data_importer::AUTOFILL_FORM_DATA;
@@ -205,5 +205,5 @@ void JatterFreHistoryStepController::OnHistoryChoice(
 }
 
 void JatterFreHistoryStepController::OnNavigateBackRequested() {
-  NavigateBackInternal(host()->GetPickerContents());
+  NavigateBackInternal(host().GetPickerContents());
 }

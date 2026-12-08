@@ -1,6 +1,6 @@
+import("//build/config/locales.gni")  # 1. Import global locales
 import("//tools/grit/grit_rule.gni")
 import("//ui/base/ui_features.gni")
-import("//build/config/locales.gni") # 1. Import global locales
 
 grit("rag_ingestion_strings") {
   source = "rag_ingestion_strings.grd"
@@ -9,14 +9,43 @@ grit("rag_ingestion_strings") {
   _all_locales = all_chrome_locales
 
   # 1. Ensure pseudo-locales are always present (matching the unconditional .grd outputs)
-  _all_locales -= [ "en-XA", "ar-XB" ]
-  _all_locales += [ "en-XA", "ar-XB" ]
+  _all_locales -= [
+    "en-XA",
+    "ar-XB",
+  ]
+  _all_locales += [
+    "en-XA",
+    "ar-XB",
+  ]
 
   # 2. Add locales that are in the .grd but absent from some platform defaults
   _ios_extra = [
-    "as", "az", "be", "bs", "eu", "fr-CA", "gl", "hy", "is", "ka",
-    "kk", "km", "ky", "lo", "mk", "mn", "my", "ne", "or", "pa",
-    "si", "sq", "sr-Latn", "uz", "zh-HK", "zu"
+    "as",
+    "az",
+    "be",
+    "bs",
+    "eu",
+    "fr-CA",
+    "gl",
+    "hy",
+    "is",
+    "ka",
+    "kk",
+    "km",
+    "ky",
+    "lo",
+    "mk",
+    "mn",
+    "my",
+    "ne",
+    "or",
+    "pa",
+    "si",
+    "sq",
+    "sr-Latn",
+    "uz",
+    "zh-HK",
+    "zu",
   ]
   _all_locales -= _ios_extra
   _all_locales += _ios_extra
@@ -49,16 +78,27 @@ source_set("rag_ingestion_ui") {
       "//chrome/browser/ui/views/rag_ingestion/rag_ingestion_bubble_view.cc",
       "//chrome/browser/ui/views/rag_ingestion/rag_ingestion_bubble_view.h",
     ]
-    
+
     deps += [
       # TODO(jatter-m159): 159 removed the //chrome/browser/ui target this
-      # depended on. The bubble includes chrome/browser/ui/views headers and
-      # rag_ingestion_page_action_controller.h (now in //chrome/browser:core,
-      # which depends on this target, and which includes this bubble back).
-      # Depending on //chrome/browser/ui/views here would make a cycle; fix the
-      # target layout when making it build (Phase 3).
+      # depended on. The bubble includes chrome/browser/ui/views headers
+      # (location_bar depends on //chrome/browser:core) and
+      # rag_ingestion_page_action_controller.h (in //chrome/browser:core,
+      # which depends on this target and includes this bubble back). A dep on
+      # either would make a cycle, so those includes carry `nogncheck`. The fix
+      # is to move the controller and the bubble into a target that depends on
+      # :core (like //chrome/browser/ui/wallet) and have RagIngestionService
+      # reach the controller without including it.
       "//chrome/app/vector_icons",
+      "//chrome/browser:primitives",
+      "//chrome/browser/profiles:profile",
+      "//chrome/browser/ui/actions:actions_headers",
+      "//chrome/browser/ui/browser_window",
+      "//chrome/browser/ui/views:layout_provider",
+      "//chrome/browser/ui/views/frame:toolbar_button_provider",
+      "//chrome/common:constants",
       "//components/jatter/core",
+      "//components/prefs",
       "//components/strings:components_strings_grit",
       "//ui/base",
       "//ui/views",
@@ -66,6 +106,7 @@ source_set("rag_ingestion_ui") {
       "//url",
     ]
   }
-  
-  # On Android (toolkit_views == false), this safely resolves to an empty module!
+
+  # On Android (toolkit_views == false), this safely resolves to an empty
+  # module!
 }

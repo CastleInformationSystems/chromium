@@ -10,7 +10,9 @@
 
 #include "base/memory/ref_counted.h"
 #include "build/build_config.h"
-#include "chrome/common/importer/profile_import.mojom.h"
+// Jatter (history import). nogncheck: :interfaces depends on :importer
+// through //chrome/common, so a dep back would be a cycle.
+#include "chrome/common/importer/profile_import.mojom.h"  // nogncheck
 #include "components/favicon_base/favicon_usage_data.h"
 #include "components/user_data_importer/common/importer_data_types.h"
 #include "components/user_data_importer/common/importer_url_row.h"

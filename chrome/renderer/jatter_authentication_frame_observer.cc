@@ -64,7 +64,8 @@ void JatterAuthenticationFrameObserver::DidCreateScriptContext(
                     v8::Local<v8::Context> current_context = args.GetIsolate()->GetCurrentContext();
                     if (blink::WebLocalFrame* web_frame = blink::WebLocalFrame::FrameForContext(current_context)) {
                       if (content::RenderFrame* current_frame = content::RenderFrame::FromWebFrame(web_frame)) {
-                        v8::Local<v8::External> external = v8::Local<v8::External>::Cast(args.Data());
+                        v8::Local<v8::External> external =
+                            args.DataV2().As<v8::External>();
                         JatterAuthenticationFrameObserver* my_frame =
                             static_cast<JatterAuthenticationFrameObserver*>(
                                 external->Value(v8::kExternalPointerTypeTagDefault));
@@ -99,7 +100,8 @@ void JatterAuthenticationFrameObserver::DidCreateScriptContext(
                     v8::Local<v8::Context> current_context = args.GetIsolate()->GetCurrentContext();
                     if (blink::WebLocalFrame* web_frame = blink::WebLocalFrame::FrameForContext(current_context)) {
                       if (content::RenderFrame* current_frame = content::RenderFrame::FromWebFrame(web_frame)) {
-                        v8::Local<v8::External> external = v8::Local<v8::External>::Cast(args.Data());
+                        v8::Local<v8::External> external =
+                            args.DataV2().As<v8::External>();
                         JatterAuthenticationFrameObserver* my_frame =
                             static_cast<JatterAuthenticationFrameObserver*>(
                                 external->Value(v8::kExternalPointerTypeTagDefault));
@@ -134,7 +136,8 @@ void JatterAuthenticationFrameObserver::DidCreateScriptContext(
                     v8::Local<v8::Context> current_context = args.GetIsolate()->GetCurrentContext();
                     if (blink::WebLocalFrame* web_frame = blink::WebLocalFrame::FrameForContext(current_context)) {
                       if (content::RenderFrame* current_frame = content::RenderFrame::FromWebFrame(web_frame)) {
-                        v8::Local<v8::External> external = v8::Local<v8::External>::Cast(args.Data());
+                        v8::Local<v8::External> external =
+                            args.DataV2().As<v8::External>();
                         JatterAuthenticationFrameObserver* my_frame =
                             static_cast<JatterAuthenticationFrameObserver*>(
                                 external->Value(v8::kExternalPointerTypeTagDefault));

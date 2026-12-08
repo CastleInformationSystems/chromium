@@ -20,7 +20,7 @@ JatterFreLearnStepController::~JatterFreLearnStepController() = default;
 void JatterFreLearnStepController::Show(
     StepSwitchFinishedCallback step_shown_callback,
     bool reset_state) {
-  host()->ShowScreenInPickerContents(
+  host().ShowScreenInPickerContents(
       GURL("chrome://intro/learn"),
       base::BindOnce(&JatterFreLearnStepController::OnLearnPageLoaded,
                      weak_ptr_factory_.GetWeakPtr(),
@@ -31,7 +31,7 @@ void JatterFreLearnStepController::OnLearnPageLoaded(
     StepSwitchFinishedCallback step_shown_callback) {
   std::move(step_shown_callback.value()).Run(true);
 
-  content::WebUI* web_ui = host()->GetPickerContents()->GetWebUI();
+  content::WebUI* web_ui = host().GetPickerContents()->GetWebUI();
   if (web_ui) {
     web_ui->AddMessageHandler(std::make_unique<JatterLearnHandler>(
         base::BindOnce(&JatterFreLearnStepController::OnContinue,
@@ -49,5 +49,5 @@ void JatterFreLearnStepController::OnContinue(bool always_allow) {
 }
 
 void JatterFreLearnStepController::OnNavigateBackRequested() {
-  NavigateBackInternal(host()->GetPickerContents());
+  NavigateBackInternal(host().GetPickerContents());
 }

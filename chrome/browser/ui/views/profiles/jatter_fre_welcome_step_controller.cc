@@ -21,7 +21,7 @@ void JatterFreWelcomeStepController::Show(
     StepSwitchFinishedCallback step_shown_callback,
     bool reset_state) {
   // Can load chrome://intro or custom data source URL
-  host()->ShowScreenInPickerContents(
+  host().ShowScreenInPickerContents(
       GURL(chrome::kChromeUIIntroURL),
       base::BindOnce(&JatterFreWelcomeStepController::OnWelcomePageLoaded,
                      weak_ptr_factory_.GetWeakPtr(),
@@ -32,7 +32,7 @@ void JatterFreWelcomeStepController::OnWelcomePageLoaded(
     StepSwitchFinishedCallback step_shown_callback) {
   std::move(step_shown_callback.value()).Run(/*success=*/true);
 
-  content::WebUI* web_ui = host()->GetPickerContents()->GetWebUI();
+  content::WebUI* web_ui = host().GetPickerContents()->GetWebUI();
   if (web_ui) {
     web_ui->AddMessageHandler(std::make_unique<JatterWelcomeHandler>(
         base::BindOnce(&JatterFreWelcomeStepController::OnContinue,

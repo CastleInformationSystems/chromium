@@ -487,7 +487,8 @@ void BindCredentialManager(
 void BindJatterSendAuthToken(
     content::RenderFrameHost* frame_host,
     mojo::PendingReceiver<jatter::mojom::JatterAuthorization> receiver) {
-  new JatterAuthorizationImpl(*frame_host, std::move(receiver));
+  base::MakeSelfDeleting<JatterAuthorizationImpl>(*frame_host,
+                                                  std::move(receiver));
 }
 
 }  // namespace

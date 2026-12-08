@@ -59,7 +59,6 @@ import {getHtml} from './personalization_options.html.js';
 
 export interface SettingsPersonalizationOptionsElement {
   $: {
-    urlCollectionToggle: SettingsToggleButtonElement,
     // <if expr="not is_chromeos">
     toast: CrToastElement,
     signinAllowedToggle: SettingsToggleButtonElement,
@@ -190,10 +189,14 @@ export class SettingsPersonalizationOptionsElement extends
         this.setChromeSigninUserChoiceInfo_.bind(this));
     // </if>
 
-    if (this.$.urlCollectionToggle) {
+    // Jatter hides the toggle (see the template), so it isn't in `$`.
+    const urlCollectionToggle =
+        this.shadowRoot.querySelector<SettingsToggleButtonElement>(
+            '#urlCollectionToggle');
+    if (urlCollectionToggle) {
       this.registerHelpBubble(
-          ANONYMIZED_URL_COLLECTION_ID,
-          this.$.urlCollectionToggle.getBubbleAnchor(), {paddingTop: 10});
+          ANONYMIZED_URL_COLLECTION_ID, urlCollectionToggle.getBubbleAnchor(),
+          {paddingTop: 10});
     }
   }
 

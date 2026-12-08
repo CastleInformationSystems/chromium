@@ -31,11 +31,10 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/rag_ingestion/rag_ingestion_anon_loader.h"
 #if !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_list.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
-#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/rag_ingestion/rag_ingestion_page_action_controller.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #endif
 #include "chrome/services/rag_ingestion_pdf/public/mojom/rag_ingestion_pdf.mojom.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
@@ -411,7 +410,7 @@ void RagIngestionService::UpdateTabsForSite(const GURL& site,
     if (bwi->GetProfile() != profile_) {
       continue;
     }
-    TabStripModel* tabs = bwi->GetBrowserForMigrationOnly()->tab_strip_model();
+    TabStripModel* tabs = bwi->GetTabStripModel();
     for (int i = 0; i < tabs->count(); ++i) {
       content::WebContents* wc = tabs->GetWebContentsAt(i);
       if (!wc || CanonicalSiteUrl(wc->GetLastCommittedURL()) != site) {
@@ -432,7 +431,7 @@ std::pair<GURL, std::string> RagIngestionService::FindOpenPage(
     if (bwi->GetProfile() != profile_) {
       continue;
     }
-    TabStripModel* tabs = bwi->GetBrowserForMigrationOnly()->tab_strip_model();
+    TabStripModel* tabs = bwi->GetTabStripModel();
     for (int i = 0; i < tabs->count(); ++i) {
       content::WebContents* wc = tabs->GetWebContentsAt(i);
       // The renderer's title is right for single-page apps and login walls.

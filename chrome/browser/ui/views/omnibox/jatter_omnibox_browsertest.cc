@@ -21,7 +21,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/omnibox/ai_mode_page_action_controller.h"
 #include "chrome/browser/ui/omnibox/omnibox_controller.h"
@@ -50,8 +50,8 @@
 #include "components/omnibox/browser/autocomplete_result.h"
 #include "components/omnibox/browser/jatter/jatter_provider.h"
 #include "components/omnibox/browser/mock_aim_eligibility_service.h"
-#include "components/omnibox/browser/omnibox_pref_names.h"
 #include "components/omnibox/browser/omnibox_popup_selection.h"
+#include "components/omnibox/browser/omnibox_pref_names.h"
 #include "components/omnibox/browser/vector_icons.h"
 #include "components/prefs/pref_service.h"
 #include "components/search_engines/template_url.h"
@@ -63,9 +63,9 @@
 #include "content/public/test/test_navigation_observer.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/metrics_proto/omnibox_event.pb.h"
-#include "ui/actions/actions.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/accessibility/ax_node_data.h"
+#include "ui/actions/actions.h"
 #include "ui/base/ime/text_input_client.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/image_model.h"
@@ -113,7 +113,7 @@ class JatterOmniboxBrowserTest : public InProcessBrowserTest {
   void SetUpOnMainThread() override {
     InProcessBrowserTest::SetUpOnMainThread();
     search_test_utils::WaitForTemplateURLServiceToLoad(
-        TemplateURLServiceFactory::GetForProfile(browser()->profile()));
+        TemplateURLServiceFactory::GetForProfile(browser()->GetProfile()));
   }
 
   void TearDownOnMainThread() override {
@@ -122,7 +122,9 @@ class JatterOmniboxBrowserTest : public InProcessBrowserTest {
   }
 
   // The browser the helpers below act on: browser(), unless a test switches.
-  Browser* target() { return target_ ? target_.get() : browser(); }
+  BrowserWindowInterface* target() {
+    return target_ ? target_.get() : browser();
+  }
 
   LocationBarView* location_bar() {
     return BrowserView::GetBrowserViewForBrowser(target())
@@ -143,7 +145,7 @@ class JatterOmniboxBrowserTest : public InProcessBrowserTest {
     edit_model()->SetUserText(text);
     AutocompleteInput input(
         text, metrics::OmniboxEventProto::OTHER,
-        ChromeAutocompleteSchemeClassifier(target()->profile()));
+        ChromeAutocompleteSchemeClassifier(target()->GetProfile()));
     input.set_omit_asynchronous_matches(true);
     controller()->StartAutocomplete(input);
   }
@@ -233,7 +235,7 @@ class JatterOmniboxBrowserTest : public InProcessBrowserTest {
     EXPECT_TRUE(focus_manager &&
                 location_bar()->Contains(focus_manager->GetFocusedView()));
     return omnibox::AiModePageActionController::ShouldShowPageAction(
-        target()->profile(), *location_bar());
+        target()->GetProfile(), *location_bar());
   }
 
   static actions::ActionItem* AiModeAction() {
@@ -241,12 +243,12 @@ class JatterOmniboxBrowserTest : public InProcessBrowserTest {
   }
 
   void SetEnterDefault(jatter::OmniboxEnterDefault value) {
-    browser()->profile()->GetPrefs()->SetInteger(
+    browser()->GetProfile()->GetPrefs()->SetInteger(
         jatter::prefs::kJatterOmniboxEnterDefault, static_cast<int>(value));
   }
 
   base::test::ScopedFeatureList feature_list_;
-  raw_ptr<Browser> target_ = nullptr;
+  raw_ptr<BrowserWindowInterface> target_ = nullptr;
 };
 
 IN_PROC_BROWSER_TEST_F(JatterOmniboxBrowserTest, QuestionRowIsDefault) {
@@ -360,7 +362,7 @@ IN_PROC_BROWSER_TEST_F(JatterOmniboxBrowserTest, SearchSettingKeepsSearch) {
 IN_PROC_BROWSER_TEST_F(JatterOmniboxBrowserTest, IncognitoFollowsTheSetting) {
   SetEnterDefault(jatter::OmniboxEnterDefault::kJatter);
   target_ = CreateIncognitoBrowser();
-  ASSERT_TRUE(target()->profile()->IsOffTheRecord());
+  ASSERT_TRUE(target()->GetProfile()->IsOffTheRecord());
   Type(u"weather");
 
   ASSERT_FALSE(result().empty());
@@ -421,7 +423,7 @@ IN_PROC_BROWSER_TEST_F(JatterOmniboxBrowserTest, AtJSpaceNeedsAUniquePrefix) {
   data.SetKeyword(u"@jira");
   data.SetURL("https://jira.test/?q={searchTerms}");
   data.is_active = TemplateURLData::ActiveStatus::kTrue;
-  TemplateURLServiceFactory::GetForProfile(browser()->profile())
+  TemplateURLServiceFactory::GetForProfile(browser()->GetProfile())
       ->Add(std::make_unique<TemplateURL>(data));
 
   TypeInView(u"@j");
@@ -440,10 +442,10 @@ IN_PROC_BROWSER_TEST_F(JatterOmniboxBrowserTest,
   EXPECT_TRUE(AiModeButtonShowsFor(u"weather"));
 
   // "Always show Ask Jatter" still turns it off.
-  browser()->profile()->GetPrefs()->SetBoolean(
+  browser()->GetProfile()->GetPrefs()->SetBoolean(
       omnibox::kShowAiModeOmniboxButton, false);
   EXPECT_FALSE(AiModeButtonShowsFor(u"weather"));
-  EXPECT_TRUE(omnibox::ShouldShowAimContextMenuOption(browser()->profile()));
+  EXPECT_TRUE(omnibox::ShouldShowAimContextMenuOption(browser()->GetProfile()));
 }
 
 IN_PROC_BROWSER_TEST_F(JatterOmniboxBrowserTest, AiModeButtonAsksJatter) {
@@ -534,7 +536,7 @@ IN_PROC_BROWSER_TEST_F(JatterOmniboxOffBrowserTest,
   ui_test_utils::BrowserCreatedObserver browser_created;
   ui::KeyEvent key(ui::EventType::kKeyPressed, ui::VKEY_RETURN, kShortcutFlags);
   omnibox_view()->OnKeyEvent(&key);
-  Browser* new_browser = browser_created.Wait();
+  BrowserWindowInterface* new_browser = browser_created.Wait();
   ASSERT_TRUE(new_browser);
   EXPECT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(), 2u);
 #endif

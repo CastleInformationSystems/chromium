@@ -1,20 +1,20 @@
 #include "chrome/browser/ui/views/rag_ingestion/rag_ingestion_bubble_view.h"
 
 #include "base/i18n/time_formatting.h"
-#include "chrome/app/vector_icons/vector_icons.h" // For kSettingsIcon
+#include "chrome/app/vector_icons/vector_icons.h"  // For kSettingsIcon
+#include "chrome/browser/platform_util.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/rag_ingestion/grit/rag_ingestion_strings.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "chrome/browser/platform_util.h"
+#include "chrome/browser/ui/rag_ingestion/rag_ingestion_page_action_controller.h"  // nogncheck: see rag_ingestion/BUILD.gn
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
-#include "chrome/browser/ui/rag_ingestion/rag_ingestion_page_action_controller.h"
-#include "chrome/browser/rag_ingestion/grit/rag_ingestion_strings.h"
 #include "chrome/common/pref_names.h"
 #include "components/jatter/core/jatter_prompt_url.h"
 #include "components/prefs/pref_service.h"
 #include "components/strings/grit/components_strings.h"
-#include "components/vector_icons/vector_icons.h" // Sometimes needed for generic icons
+#include "components/vector_icons/vector_icons.h"  // Sometimes needed for generic icons
 #include "content/public/browser/page_navigator.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
@@ -22,19 +22,19 @@
 #include "ui/events/event.h"
 #include "ui/views/background.h"
 #include "ui/views/border.h"
-#include "ui/views/controls/button/md_text_button.h" // [NEW] For custom buttons
+#include "ui/views/controls/button/image_button.h"
+#include "ui/views/controls/button/image_button_factory.h"  // For CreateVectorImageButton
+#include "ui/views/controls/button/md_text_button.h"  // [NEW] For custom buttons
+#include "ui/views/controls/highlight_path_generator.h"
 #include "ui/views/controls/label.h"
-#include "ui/views/controls/link.h" // [NEW] For the "Learn more" link
+#include "ui/views/controls/link.h"  // [NEW] For the "Learn more" link
+#include "ui/views/controls/styled_label.h"
 #include "ui/views/controls/textfield/textfield.h"
 #include "ui/views/controls/throbber.h"
-#include "ui/views/controls/styled_label.h"
-#include "ui/views/controls/button/image_button_factory.h" // For CreateVectorImageButton
-#include "ui/views/controls/highlight_path_generator.h"
-#include "ui/views/layout/box_layout.h" // [NEW] For vertical stacking
+#include "ui/views/layout/box_layout.h"  // [NEW] For vertical stacking
 #include "ui/views/layout/layout_provider.h"
 #include "ui/views/view_class_properties.h"
 #include "url/gurl.h"
-
 
 // Define the Brand Purple Color (matches your icon file)
 constexpr SkColor kBrandPurple = SkColorSetRGB(73, 47, 140);
