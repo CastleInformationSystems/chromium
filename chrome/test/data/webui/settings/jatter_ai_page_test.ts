@@ -52,7 +52,7 @@ suite('JatterAiPage', function() {
 
   function option(id: string): SettingsCollapseRadioButtonElement {
     const element =
-        page.shadowRoot!.querySelector<SettingsCollapseRadioButtonElement>(
+        page.shadowRoot.querySelector<SettingsCollapseRadioButtonElement>(
             `#${id}`);
     assertTrue(!!element, id);
     return element;
@@ -66,15 +66,15 @@ suite('JatterAiPage', function() {
 
   test('HiddenWithoutAskJatter', async () => {
     await createPage(false);
-    assertFalse(!!page.shadowRoot!.querySelector('#jatterOmniboxEnterDefault'));
+    assertFalse(!!page.shadowRoot.querySelector('#jatterOmniboxEnterDefault'));
     assertFalse(
-        !!page.shadowRoot!.querySelector('#jatterOmniboxEnterDefaultGroup'));
+        !!page.shadowRoot.querySelector('#jatterOmniboxEnterDefaultGroup'));
   });
 
   test('ShowsThreeOptionsWithAutomaticByDefault', async () => {
     await createPage(true);
     const group =
-        page.shadowRoot!.querySelector<SettingsRadioGroupElement>(
+        page.shadowRoot.querySelector<SettingsRadioGroupElement>(
             '#jatterOmniboxEnterDefaultGroup');
     assertTrue(!!group);
     assertTrue(isVisible(group));

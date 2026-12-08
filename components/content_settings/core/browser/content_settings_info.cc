@@ -129,6 +129,14 @@ bool ContentSettingsInfo::Delegate::CanTrackLastVisit() const {
   if (type == ContentSettingsType::PROTOCOL_HANDLERS) {
     return false;
   }
+
+  // Jatter: "learn from this site" is a choice the Jatter backend keeps, not a
+  // web permission. Safety Hub must not auto-revoke it as unused, nor track
+  // its last visit: each update notifies RagIngestionService, which would
+  // send its local copy back over a newer choice made in the web app.
+  if (type == ContentSettingsType::RAG_INGESTION) {
+    return false;
+  }
   return info_->GetInitialDefaultSetting() == CONTENT_SETTING_ASK;
 }
 

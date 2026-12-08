@@ -82,6 +82,15 @@ class UnavailableKeyProvider : public KeyProvider {
   bool UseForEncryption() override { return false; }
 };
 
+// Exposes DetachFromPrefs(), which the Profile glue calls when the profile is
+// about to be destroyed.
+class DetachableTokenStorage : public JatterTokenStorage {
+ public:
+  DetachableTokenStorage(PrefService* prefs, OSCryptAsync* os_crypt_async)
+      : JatterTokenStorage(prefs, os_crypt_async) {}
+  using JatterTokenStorage::DetachFromPrefs;
+};
+
 class JatterTokenStorageTest : public testing::Test {
  protected:
   JatterTokenStorageTest() {
@@ -360,5 +369,26 @@ TEST_F(JatterTokenStorageTest, DecryptsM147MacFormat) {
                       "djEwpHwSPseEj9PIN6rNV39gMQ==");
 }
 #endif
+
+TEST_F(JatterTokenStorageTest, KeepsWorkingInMemoryAfterPrefsGoAway) {
+  // The profile frees its prefs before the storage (its user data).
+  auto prefs = std::make_unique<TestingPrefServiceSimple>();
+  prefs->registry()->RegisterDictionaryPref(prefs::kJatterAuthenticationToken);
+  auto storage =
+      std::make_unique<DetachableTokenStorage>(prefs.get(), os_crypt_.get());
+  storage->SetTokens(FakeIdToken("alice"), "refresh-alice");
+
+  storage->DetachFromPrefs();
+  prefs.reset();
+
+  // Neither the setters nor the Encryptor's arrival touch the freed prefs.
+  storage->SetTokens(FakeIdToken("bob"), "refresh-bob");
+  storage->SetPrivateKey(kPrivateKey);
+  storage->SetPrivateKeySignature(SignatureFor(kPrivateKey));
+  task_environment_.RunUntilIdle();
+
+  EXPECT_EQ(storage->GetUid(), "bob");
+  EXPECT_EQ(storage->GetPrivateKey(), kPrivateKey);
+}
 
 }  // namespace

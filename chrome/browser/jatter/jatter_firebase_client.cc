@@ -143,6 +143,15 @@ JatterFirebaseClient::JatterFirebaseClient(Profile* profile)
 
 JatterFirebaseClient::~JatterFirebaseClient() = default;
 
+void JatterFirebaseClient::Shutdown() {
+  history_observation_.Reset();
+}
+
+void JatterFirebaseClient::HistoryServiceBeingDeleted(
+    history::HistoryService* history_service) {
+  history_observation_.Reset();
+}
+
 void JatterFirebaseClient::SetAuthReady() {
   is_auth_ready_ = true;
   

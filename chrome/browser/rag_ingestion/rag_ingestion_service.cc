@@ -241,9 +241,13 @@ constexpr net::NetworkTrafficAnnotationTag kMetadataTrafficAnnotation =
 
 void RagIngestionService::InitializeDownloadObserver() {
   content::DownloadManager* download_manager = profile_->GetDownloadManager();
-  if (download_manager) {
-    download_manager->AddObserver(this);
+  if (download_manager && !download_manager_observation_.IsObserving()) {
+    download_manager_observation_.Observe(download_manager);
   }
+}
+
+void RagIngestionService::ManagerGoingDown(content::DownloadManager* manager) {
+  download_manager_observation_.Reset();
 }
 
 RagIngestionService::AnonSlot::AnonSlot() = default;
@@ -310,10 +314,7 @@ void RagIngestionService::Shutdown() {
     slot.callback.Reset();
   }
 
-  content::DownloadManager* download_manager = profile_->GetDownloadManager();
-  if (download_manager) {
-    download_manager->RemoveObserver(this);
-  }
+  download_manager_observation_.Reset();
 
   if (HostContentSettingsMap* map = HostContentSettingsMapFactory::GetForProfile(profile_)) {
       map->RemoveObserver(this);

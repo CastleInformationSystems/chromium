@@ -270,31 +270,31 @@ TEST_F(ProfilePickerTest, ComputeFirstRunSkipReasonProfileAlreadySetUp) {
 TEST_F(ProfilePickerTest, ComputeFirstRunSkipReasonPromotionsDisabled) {
   TestingProfile& profile = CreateTestingProfileWithSyncService();
   local_state().SetBoolean(prefs::kPromotionsEnabled, false);
-  EXPECT_EQ(ProfilePicker::ComputeFirstRunSkipReason(profile),
-            ProfilePicker::FirstRunFinishReason::kSkippedByPolicies);
+  // Jatter: the first run is Jatter's onboarding, never skipped by policy.
+  EXPECT_EQ(ProfilePicker::ComputeFirstRunSkipReason(profile), std::nullopt);
   local_state().ClearPref(prefs::kPromotionsEnabled);
 }
 
 TEST_F(ProfilePickerTest, ComputeFirstRunSkipReasonSyncDisabled) {
   TestingProfile& profile = CreateTestingProfileWithSyncService();
   GetSyncService(profile).SetAllowedByEnterprisePolicy(false);
-  EXPECT_EQ(ProfilePicker::ComputeFirstRunSkipReason(profile),
-            ProfilePicker::FirstRunFinishReason::kSkippedByPolicies);
+  // Jatter: the first run is Jatter's onboarding, never skipped by policy.
+  EXPECT_EQ(ProfilePicker::ComputeFirstRunSkipReason(profile), std::nullopt);
 }
 
 TEST_F(ProfilePickerTest, ComputeFirstRunSkipReasonSigninDisallowed) {
   TestingProfile& profile = CreateTestingProfileWithSyncService();
   profile.GetPrefs()->SetBoolean(prefs::kSigninAllowed, false);
-  EXPECT_EQ(ProfilePicker::ComputeFirstRunSkipReason(profile),
-            ProfilePicker::FirstRunFinishReason::kSkippedByPolicies);
+  // Jatter: the first run is Jatter's onboarding, never skipped by policy.
+  EXPECT_EQ(ProfilePicker::ComputeFirstRunSkipReason(profile), std::nullopt);
 }
 
 TEST_F(ProfilePickerTest,
        ComputeFirstRunSkipReasonSigninDisallowedOnNextStartup) {
   TestingProfile& profile = CreateTestingProfileWithSyncService();
   profile.GetPrefs()->SetBoolean(prefs::kSigninAllowedOnNextStartup, false);
-  EXPECT_EQ(ProfilePicker::ComputeFirstRunSkipReason(profile),
-            ProfilePicker::FirstRunFinishReason::kSkippedByPolicies);
+  // Jatter: the first run is Jatter's onboarding, never skipped by policy.
+  EXPECT_EQ(ProfilePicker::ComputeFirstRunSkipReason(profile), std::nullopt);
 }
 
 TEST_F(ProfilePickerTest, ComputeFirstRunSkipReasonPrecedence) {

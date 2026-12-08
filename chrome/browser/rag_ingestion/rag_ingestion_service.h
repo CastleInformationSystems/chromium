@@ -20,6 +20,7 @@
 #include "base/containers/unique_ptr_adapters.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/scoped_observation.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
@@ -30,10 +31,10 @@
 #include "components/content_settings/core/common/content_settings_pattern.h"
 #include "components/favicon_base/favicon_types.h"
 #include "components/keyed_service/core/keyed_service.h"
-#include "content/public/browser/download_manager.h"
 #include "components/rag_ingestion/core/auth_wall_classifier.h"
 #include "components/rag_ingestion/core/detection_caches.h"
 #include "components/rag_ingestion/core/permission_sync.h"
+#include "content/public/browser/download_manager.h"
 #include "crypto/aead.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "url/gurl.h"
@@ -311,6 +312,7 @@ class RagIngestionService : public KeyedService,
   // --- DownloadManager::Observer ---
   void OnDownloadCreated(content::DownloadManager* manager,
                          download::DownloadItem* item) override;
+  void ManagerGoingDown(content::DownloadManager* manager) override;
 
   // --- DownloadItem::Observer ---
   void OnDownloadUpdated(download::DownloadItem* item) override;
@@ -365,6 +367,14 @@ class RagIngestionService : public KeyedService,
   // setting moved to its site, another user's forgotten), so that the write
   // isn't taken for the user's choice and sent back to the backend.
   bool updating_copy_ = false;
+
+  // Set by InitializeDownloadObserver(), a task posted at construction. A
+  // profile destroyed before it runs has none to remove: asking for the
+  // DownloadManager in Shutdown() would create one, and its storage partition,
+  // while the profile goes away.
+  base::ScopedObservation<content::DownloadManager,
+                          content::DownloadManager::Observer>
+      download_manager_observation_{this};
 
   base::WeakPtrFactory<RagIngestionService> weak_factory_{this};
 };

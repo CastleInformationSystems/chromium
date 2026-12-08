@@ -56,3 +56,10 @@ bool JatterAnalyticsServiceFactory::ServiceIsCreatedWithBrowserContext() const {
   // when the browser launches, bypassing lazy-loading!
   return true;
 }
+
+bool JatterAnalyticsServiceFactory::ServiceIsNULLWhileTesting() const {
+  // A TestingProfile has no DesktopSessionDurationTracker, which the service
+  // CHECKs for, and unit tests shouldn't send analytics. Callers already
+  // handle a null service (as in Incognito).
+  return true;
+}

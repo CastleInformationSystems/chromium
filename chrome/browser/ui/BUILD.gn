@@ -40,10 +40,10 @@ assert(!is_fuchsia, "Fuchsia shouldn't use anything in //chrome")
 # - //chrome/browser/ui/views/profiles:first_run_flow_controller_impl (Jatter
 #   first-run step controllers)
 # - //chrome/browser/ui/webui/help (version_updater_win.cc in Jatter builds)
-# TODO(jatter-m159): the old target's deps on //chrome/browser/jatter,
+# The old target's deps on //chrome/browser/jatter,
 # //chrome/browser/jatter/analytics, //components/jatter/core and
 # //components/rag_ingestion/core were added to the 159 targets of the Jatter
-# files known to need them. Let `gn check` and the build find any others.
+# files that need them (`gn check` passes).
 
 generate_allowlist_from_histograms_file("webui_name_variants") {
   namespace = "views_metrics"

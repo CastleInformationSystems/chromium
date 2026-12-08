@@ -66,12 +66,17 @@ class JatterTokenStorage : public base::SupportsUserData::Data {
   std::optional<std::string> GetPrivateKey() const;
   std::optional<std::string> GetPrivateKeySignature() const;
 
- private:
+ protected:
   // Without `os_crypt_async`, the stored key pair never loads, and the setters
   // keep the key pair in memory only.
   JatterTokenStorage(PrefService* prefs,
                      os_crypt_async::OSCryptAsync* os_crypt_async);
 
+  // Stops using the prefs, before their owner frees them. Afterwards the
+  // storage keeps working in memory only.
+  void DetachFromPrefs();
+
+ private:
   // Loads the tokens and the key owner. The key pair waits for the Encryptor.
   void LoadFromPrefs();
   // Loads the key pair, keeping what the setters put in memory before then.

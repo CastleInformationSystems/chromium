@@ -35,6 +35,11 @@ class JatterFirebaseClient : public history::HistoryServiceObserver,
   explicit JatterFirebaseClient(Profile* profile);
   ~JatterFirebaseClient() override;
 
+  // KeyedService:
+  // Stops observing history before the HistoryService shuts down, which 159
+  // DCHECKs (the factory DependsOn HistoryServiceFactory, so this runs first).
+  void Shutdown() override;
+
   static void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
 
   void OnURLVisitedWithNavigationId(
@@ -42,6 +47,8 @@ class JatterFirebaseClient : public history::HistoryServiceObserver,
       const history::VisitedURLInfo& visited_url_info) override;
   void OnHistoryDeletions(history::HistoryService* history_service,
                      const history::DeletionInfo& deletion_info) override;
+  void HistoryServiceBeingDeleted(
+      history::HistoryService* history_service) override;
 
   // Step 4 FRE history ingestion
   void LogBulkWebPageVisits(Profile* profile, base::ListValue visits_list);

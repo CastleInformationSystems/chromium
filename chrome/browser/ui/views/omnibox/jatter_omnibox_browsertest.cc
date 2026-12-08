@@ -21,6 +21,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
+#include "chrome/browser/ui/browser_actions.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/omnibox/ai_mode_page_action_controller.h"
@@ -33,6 +34,7 @@
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/browser/ui/views/location_bar/selected_keyword_view.h"
+#include "chrome/browser/ui/views/omnibox/omnibox_placeholder_util.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_popup_view_views.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
@@ -61,6 +63,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/test_navigation_observer.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/metrics_proto/omnibox_event.pb.h"
 #include "ui/accessibility/ax_enums.mojom.h"
@@ -160,11 +163,12 @@ class JatterOmniboxBrowserTest : public InProcessBrowserTest {
     return rows;
   }
 
+  // The accessible names of the views popup's rows. Only with
+  // kWebUIOmniboxPopup off (JatterOmniboxViewsPopupBrowserTest): 159 shows the
+  // WebUI popup by default.
   std::vector<std::u16string> PopupRowNames() {
     std::vector<std::u16string> names;
-    // TODO(jatter-m159): 159 turns kWebUIOmniboxPopup on by default, so the
-    // popup may not be an OmniboxPopupViewViews; turn it off in this fixture
-    // or read the rows from the WebUI popup.
+    CHECK(!base::FeatureList::IsEnabled(omnibox::internal::kWebUIOmniboxPopup));
     auto* popup = static_cast<OmniboxPopupViewViews*>(
         location_bar()->GetOmniboxPopupView());
     if (popup && popup->GetWidget()) {
@@ -238,8 +242,9 @@ class JatterOmniboxBrowserTest : public InProcessBrowserTest {
         target()->GetProfile(), *location_bar());
   }
 
-  static actions::ActionItem* AiModeAction() {
-    return actions::ActionManager::Get().FindAction(kActionAiMode);
+  actions::ActionItem* AiModeAction() {
+    return actions::ActionManager::Get().FindAction(
+        kActionAiMode, BrowserActions::From(browser())->root_action_item());
   }
 
   void SetEnterDefault(jatter::OmniboxEnterDefault value) {
@@ -260,12 +265,6 @@ IN_PROC_BROWSER_TEST_F(JatterOmniboxBrowserTest, QuestionRowIsDefault) {
   ASSERT_TRUE(result().default_match());
   EXPECT_TRUE(JatterProvider::IsAskJatterMatch(*result().default_match()));
   EXPECT_EQ(result().default_match()->description, u"Ask Jatter");
-
-  // Screen readers hear the row as asking Jatter, not as a second search row.
-  ASSERT_TRUE(controller()->IsPopupOpen());
-  const std::vector<std::u16string> names = PopupRowNames();
-  ASSERT_FALSE(names.empty());
-  EXPECT_EQ(names[0].find(u"why is the sky blue, Ask Jatter"), 0u) << names[0];
 
   EXPECT_EQ(PressReturnAndWait(ui::EF_NONE), jatter::BuildPromptUrl(text));
   EXPECT_EQ(browser()->tab_strip_model()->count(), 1);
@@ -495,6 +494,27 @@ IN_PROC_BROWSER_TEST_F(JatterOmniboxBrowserTest, AiModeButtonIsAskJatter) {
             &omnibox::kJatterIcon);
 }
 
+// With the views popup, which 159 replaced by the WebUI popup by default.
+class JatterOmniboxViewsPopupBrowserTest : public JatterOmniboxBrowserTest {
+ protected:
+  JatterOmniboxViewsPopupBrowserTest() {
+    views_popup_.InitAndDisableFeature(omnibox::internal::kWebUIOmniboxPopup);
+  }
+
+ private:
+  base::test::ScopedFeatureList views_popup_;
+};
+
+IN_PROC_BROWSER_TEST_F(JatterOmniboxViewsPopupBrowserTest,
+                       ScreenReadersHearAskJatter) {
+  // The row reads as asking Jatter, not as a second search row.
+  Type(u"why is the sky blue");
+  ASSERT_TRUE(controller()->IsPopupOpen());
+  const std::vector<std::u16string> names = PopupRowNames();
+  ASSERT_FALSE(names.empty());
+  EXPECT_EQ(names[0].find(u"why is the sky blue, Ask Jatter"), 0u) << names[0];
+}
+
 class JatterOmniboxOffBrowserTest : public JatterOmniboxBrowserTest {
  protected:
   JatterOmniboxOffBrowserTest() : JatterOmniboxBrowserTest(/*enabled=*/false) {}
@@ -546,10 +566,11 @@ IN_PROC_BROWSER_TEST_F(JatterOmniboxOffBrowserTest, AiModeButtonIsAiMode) {
   // Without Google's eligibility there's no AI Mode button.
   EXPECT_FALSE(AiModeButtonShowsFor(u"weather"));
 
+  // The action as upstream builds it. In 159 it has no label until
+  // AiModePageActionController shows the button with AI Mode's config.
   actions::ActionItem* action = AiModeAction();
   ASSERT_TRUE(action);
-  EXPECT_EQ(action->GetText(),
-            l10n_util::GetStringUTF16(IDS_AI_MODE_ENTRYPOINT_LABEL));
+  EXPECT_EQ(action->GetText(), u"");
   EXPECT_EQ(action->GetImage().GetVectorIcon().vector_icon(),
             &omnibox::kSearchSparkIcon);
 }
@@ -591,8 +612,8 @@ class JatterOmniboxAimEligibleBrowserTest : public JatterOmniboxBrowserTest {
 
 IN_PROC_BROWSER_TEST_F(JatterOmniboxAimEligibleBrowserTest,
                        NoAiModePlaceholder) {
-  EXPECT_NE(FocusedPlaceholder(),
-            l10n_util::GetStringUTF16(IDS_OMNIBOX_AIM_PLACEHOLDER_TEXT));
+  EXPECT_FALSE(
+      omnibox::IsAimPlaceholderText(*controller(), FocusedPlaceholder()));
 }
 
 class JatterOmniboxOffAimEligibleBrowserTest
@@ -605,8 +626,8 @@ class JatterOmniboxOffAimEligibleBrowserTest
 IN_PROC_BROWSER_TEST_F(JatterOmniboxOffAimEligibleBrowserTest,
                        AiModePlaceholder) {
   // Upstream's hint, which the test above would see.
-  EXPECT_EQ(FocusedPlaceholder(),
-            l10n_util::GetStringUTF16(IDS_OMNIBOX_AIM_PLACEHOLDER_TEXT));
+  EXPECT_TRUE(
+      omnibox::IsAimPlaceholderText(*controller(), FocusedPlaceholder()));
   EXPECT_TRUE(AiModeButtonShowsFor(u"weather"));
 }
 

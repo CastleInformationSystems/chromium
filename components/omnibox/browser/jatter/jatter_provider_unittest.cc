@@ -39,9 +39,10 @@
 #include "third_party/metrics_proto/omnibox_input_type.pb.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/page_transition_types.h"
+#include "ui/base/ui_base_features.h"
 #include "url/gurl.h"
 
-#if (!BUILDFLAG(IS_ANDROID) || BUILDFLAG(ENABLE_VR)) && !BUILDFLAG(IS_IOS)
+#if !BUILDFLAG(IS_IOS)
 #include "components/omnibox/browser/vector_icons.h"  // nogncheck
 #include "components/vector_icons/vector_icons.h"     // nogncheck
 #include "ui/gfx/vector_icon_types.h"                 // nogncheck
@@ -112,9 +113,8 @@ class JatterProviderTest : public testing::Test {
     // Kept, because the match it returns points at it.
     search_provider_ = base::MakeRefCounted<SearchProvider>(&client_, nullptr);
     AutocompleteInput input = Input(std::move(text));
-    // TODO(jatter-m159): AutocompleteInput::set_prefer_keyword() is gone in
-    // 159; port this helper to what replaced it (or drop `prefer_keyword`).
-    input.set_prefer_keyword(prefer_keyword);
+    // 159 merged prefer_keyword into in_keyword_mode.
+    input.set_in_keyword_mode(prefer_keyword);
     input.set_omit_asynchronous_matches(true);
     search_provider_->Start(input, /*minimal_changes=*/false);
     AutocompleteMatch best;
@@ -290,7 +290,7 @@ TEST_F(JatterProviderTest, ShownInIncognito) {
   EXPECT_TRUE(ShowsRow(Input(u"why is the sky blue")));
 }
 
-#if (!BUILDFLAG(IS_ANDROID) || BUILDFLAG(ENABLE_VR)) && !BUILDFLAG(IS_IOS)
+#if !BUILDFLAG(IS_IOS)
 TEST_F(JatterProviderTest, Icons) {
   const ACMatches& matches = Run(Input(u"weather"));
   ASSERT_EQ(matches.size(), 1u);
@@ -311,7 +311,9 @@ TEST_F(JatterProviderTest, Icons) {
   AutocompleteMatch other_engine;
   other_engine.type = omnibox::AutocompleteMatchType::kSearchOtherEngine;
   EXPECT_EQ(other_engine.GetVectorIcon(/*is_bookmark=*/false, nullptr).name,
-            vector_icons::kSearchChromeRefreshIcon.name);
+            features::IsRoundedIconsEnabled()
+                ? vector_icons::kSearchIcon.name
+                : vector_icons::kSearchChromeRefreshOldIcon.name);
   EXPECT_EQ(starter_pack
                 .GetVectorIcon(/*is_bookmark=*/false,
                                service()->FindStarterPackTemplateURL(
@@ -418,8 +420,7 @@ TEST_F(JatterProviderFeatureOffTest, AtListLeavesJatterOut) {
 TEST_F(JatterProviderTest, KeywordModePlaceholder) {
   EXPECT_EQ(
       AutocompleteMatch::GetKeywordPlaceholder(
-          JatterProvider::GetJatterEngine(service()),
-          /*is_history_embeddings_enabled=*/false),
+          JatterProvider::GetJatterEngine(service())),
       l10n_util::GetStringUTF16(IDS_OMNIBOX_AI_MODE_SCOPE_PLACEHOLDER_TEXT));
 }
 #endif
@@ -517,7 +518,7 @@ TEST_F(JatterControllerTest, AccessibilityLabelSaysAskJatter) {
   const AutocompleteMatch& search = result.match_at(1);
 
   int prefix_length = -1;
-  EXPECT_EQ(AutocompleteMatchType::ToAccessibilityLabel(
+  EXPECT_EQ(omnibox::AutocompleteMatchToAccessibilityLabel(
                 ask, /*header_text=*/u"", ask.contents, /*match_index=*/0,
                 /*total_matches=*/2, /*additional_message_format=*/u"",
                 &prefix_length),
@@ -525,7 +526,7 @@ TEST_F(JatterControllerTest, AccessibilityLabelSaysAskJatter) {
   EXPECT_EQ(prefix_length, 0);
 
   // The search row keeps upstream's label.
-  EXPECT_EQ(AutocompleteMatchType::ToAccessibilityLabel(
+  EXPECT_EQ(omnibox::AutocompleteMatchToAccessibilityLabel(
                 search, /*header_text=*/u"", search.contents),
             u"why is the sky blue search");
 }

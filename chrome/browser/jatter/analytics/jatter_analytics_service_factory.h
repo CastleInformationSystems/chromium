@@ -40,6 +40,7 @@ class JatterAnalyticsServiceFactory : public BrowserContextKeyedServiceFactory {
       content::BrowserContext* context) const override;
 
   bool ServiceIsCreatedWithBrowserContext() const override;
+  bool ServiceIsNULLWhileTesting() const override;
 };
 
 #endif  // CHROME_BROWSER_JATTER_ANALYTICS_JATTER_ANALYTICS_SERVICE_FACTORY_H_

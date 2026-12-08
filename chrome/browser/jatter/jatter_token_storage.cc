@@ -198,9 +198,16 @@ void JatterTokenStorage::LoadFromPrefs() {
   }
 }
 
+void JatterTokenStorage::DetachFromPrefs() {
+  prefs_ = nullptr;
+}
+
 void JatterTokenStorage::OnEncryptorReady(
     scoped_refptr<os_crypt_async::Encryptor> encryptor) {
   encryptor_ = std::move(encryptor);
+  if (!prefs_) {
+    return;
+  }
 
   // Load the stored key pair, except what the setters already replaced.
   const base::DictValue& dict =
@@ -228,6 +235,9 @@ void JatterTokenStorage::OnEncryptorReady(
 }
 
 void JatterTokenStorage::SaveToPrefs() {
+  if (!prefs_) {
+    return;
+  }
   base::DictValue dict =
       prefs_->GetDict(prefs::kJatterAuthenticationToken).Clone();
   dict.Set("id_token", id_token_);
@@ -241,7 +251,7 @@ void JatterTokenStorage::SaveEncryptionPairToPrefs() {
     save_pending_ = true;
     return;
   }
-  if (stored_pair_unavailable_) {
+  if (stored_pair_unavailable_ || !prefs_) {
     // Keep the stored pair for a run that can decrypt it.
     return;
   }
@@ -270,6 +280,9 @@ void JatterTokenStorage::ClearEncryptionPair() {
 
   // Removing needs no Encryptor, so it happens now, even if the stored pair
   // hasn't loaded: another user's pair must not survive a restart.
+  if (!prefs_) {
+    return;
+  }
   base::DictValue dict =
       prefs_->GetDict(prefs::kJatterAuthenticationToken).Clone();
   dict.Remove("enc_private_key");

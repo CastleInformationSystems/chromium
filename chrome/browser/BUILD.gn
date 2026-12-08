@@ -1027,10 +1027,10 @@ source_set("core") {
     "process_resource_usage.cc",
     "process_singleton_internal.cc",
 
-    # TODO(jatter-m159): 159 split static_library("browser") into :core and
-    # per-directory targets and dropped allow_circular_includes_from. The RAG
-    # ingestion sources moved here from the old :browser target; check `gn
-    # check` and consider a //chrome/browser/rag_ingestion:impl source_set.
+    # Jatter: RAG ingestion. 159 split static_library("browser") into :core
+    # and per-directory targets, so these moved here from the old :browser.
+    # They pass `gn check`. A //chrome/browser/rag_ingestion:impl source_set
+    # would need the cycle in rag_ingestion/BUILD.gn resolved first.
     "rag_ingestion/rag_ingestion_anon_loader.cc",
     "rag_ingestion/rag_ingestion_anon_loader.h",
     "rag_ingestion/rag_ingestion_network_client.cc",
@@ -2117,8 +2117,6 @@ source_set("core") {
   # rag_ingestion/rag_ingestion_service.cc include each other, so they share a
   # target. In 159 the icon is a page action of the new framework
   # (kActionRagIngestion); the old icon view is gone.
-  # TODO(jatter-m159): check deps with `gn check` (page_action, actions,
-  # layout_constants, views/frame, vector_icons).
   if (toolkit_views) {
     sources += [
       "ui/rag_ingestion/rag_ingestion_page_action_controller.cc",

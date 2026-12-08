@@ -1,6 +1,6 @@
 # Merging Chromium 159.0.8154.58 into Jatter `main`: plan
 
-Status: Phases 0, 1 and 2 done (2026-12-08). The merge is committed on `jatter-m159-merge`, unbuilt. Phase 3 (make it build) is next; section 7 lists what the merge left for Phases 3 to 5. All open questions were answered 2026-12-08 (section 6). To run the dry runs below, the upstream tag `159.0.8154.58` was fetched into the local repo (about 4 GB of objects).
+Status: Phases 0, 1 and 2 done (2026-12-08). The merge is committed on `jatter-m159-merge`. Phase 3 is under way: desktop `chrome` builds on Mac, test targets and iOS next (see Phase 3); section 7 lists what the merge left for Phases 3 to 5. All open questions were answered 2026-12-08 (section 6). To run the dry runs below, the upstream tag `159.0.8154.58` was fetched into the local repo (about 4 GB of objects).
 Written 2026-12-08 against `main` at `a50951f0074c1`.
 
 Paths are relative to `src/`.
@@ -192,6 +192,18 @@ Exit: the merge commit has no markers, and every modify/delete in section 4 has 
 
 Exit: every platform builds.
 
+**Progress (2026-12-08):**
+- `out/staging_debug` needed no Xcode 27 workaround. `chrome` and `jatter_unittests` build, and all 22 `jatter_unittests` pass (`6453aefc0db99`).
+- Full `gn check` passes. Three includes carry `nogncheck` because a real dep would make a cycle: the RAG bubble's `location_bar_bubble_delegate_view.h`, the bubble's include of `rag_ingestion_page_action_controller.h`, and `importer_bridge.h`'s `profile_import.mojom.h` (as in M147). The fix for the first two (move the RAG page action controller and bubble out of `chrome/browser:core`) is a TODO in `chrome/browser/rag_ingestion/BUILD.gn`.
+- `unit_tests`, `components_unittests` and `browser_tests` build too. Jatter's tests pass on Mac: `jatter_unittests` (23), `jatter_core_unittests` (23), `rag_ingestion_core_unittests` (77), the Jatter omnibox and featured-search tests in `components_unittests` (67), the upstream `unit_tests` suites Jatter patches (192), and every `*Jatter*`/`*RagIngestion*` browser test (52, run twice).
+- Running them found, and the next commit fixes:
+  - `JatterTokenStorage` (new in the port) kept a pointer to the profile's prefs, which the profile frees before its user data. It now lets go when the profile is about to be destroyed.
+  - `JatterFirebaseClient` (desktop and iOS) stopped observing history only in its destructor; 159 DCHECKs that it stops before the HistoryService shuts down.
+  - 159's Safety Hub backfills the last-visit time of every permission, `RAG_INGESTION` included. Each update notified `RagIngestionService`, which sent its local copy back to the backend, possibly over a newer choice made in the web app. `RAG_INGESTION` no longer tracks last visits, so Safety Hub also no longer auto-revokes it as unused (M147 did allow that).
+  - Pre-existing in M147: `RagIngestionService::Shutdown()` could create the DownloadManager (and a storage partition) while the profile was going away; and the analytics service CHECKed for a session tracker that unit-test profiles don't have (now null while testing).
+- 159 shows the WebUI omnibox popup by default. Jatter's browser tests check the Ask Jatter row's screen-reader name in the views popup only (`JatterOmniboxViewsPopupBrowserTest`).
+- `out/ios_sim_staging_debug` (also without workarounds) passes `gn gen`. The iOS factories are ported to `TypedProfileKeyedServiceFactoryIOS`, not yet compiled.
+
 ### Phase 4: upgrade compatibility
 
 1. **Encryption key pair** (decided, Q3). `JatterTokenStorage` (`chrome/browser/jatter/jatter_token_storage.cc` and `ios/chrome/browser/jatter/jatter_token_storage.mm`) stores the browser's copy of the client-side encryption private key and signature, encrypted with `OSCrypt` (sync), in the `enc_private_key` and `enc_signature` pref fields. 159 removed that API.
@@ -291,12 +303,10 @@ Nothing has been compiled. Each item names the area and, where needed, who decid
 - **Testing config (all platforms).** Jatter applies `fieldtrial_testing_config.json` unchanged, and 159 newly enables 813 features. About 215 touch Jatter's surfaces: Gemini in Chrome (`Glic*`), contextual tasks, `OmniboxEverywhere`, `ComposeboxPersistentAimButtonOmnibox`, `WebUIOmniboxAskGAboutThisPage`, the GlowUp refresh, WebUI toolbar buttons, Android `AndroidFreLayoutUpdate`, and more. Decide whether Jatter overrides part of the file.
 
 **Compile work for Phase 3 (known so far)**
-- iOS factories `jatter_analytics_service_factory.h`, `jatter_firebase_client_factory.h` and `rag_ingestion_service_factory.h` include the removed `profile_keyed_service_factory_ios.h`. Port them to `TypedProfileKeyedServiceFactoryIOS`.
+- iOS factories `jatter_analytics_service_factory.h`, `jatter_firebase_client_factory.h` and `rag_ingestion_service_factory.h` include the removed `profile_keyed_service_factory_ios.h`. Port them to `TypedProfileKeyedServiceFactoryIOS`. *(Ported, not yet compiled.)*
 - Jatter omnibox code that still uses `AutocompleteMatchType::FOO` must move to `omnibox::AutocompleteMatchType::kFoo`, and `TYPE_*` to `AutocompleteProvider::Type::k*`.
-- `rag_ingestion_service.cc` calls `GetBrowserForMigrationOnly()`, which is gone.
-- The first-run step controllers need updating for 159's step-controller API.
-- `jatter_token_storage.{cc,mm}` use the removed OSCrypt sync (Phase 4).
-- Run `gn check` on the RAG targets that moved into `chrome/browser:core`, and on the deps of the new `chrome/browser/ui/webui/jatter_ntp/BUILD.gn`. Then run `git cl format`, because the renames left long lines.
+- *(Done in `6453aefc0db99`.)* `rag_ingestion_service.cc` called the removed `GetBrowserForMigrationOnly()`; the first-run step controllers needed 159's step-controller API; desktop `jatter_token_storage.cc` used the removed OSCrypt sync (Phase 4); `gn check`; formatting of the changed lines.
+- iOS `jatter_token_storage.mm` is ported to OSCrypt Async, not yet compiled.
 - Android (not compilable here):
   - `ToolbarTabControllerImpl.mHomepageUrlSupplier` is unused (Error Prone);
   - `RagIngestionButtonController` sits in `:core_java` but shares its package with `:optional_button_java`;
@@ -304,7 +314,8 @@ Nothing has been compiled. Each item names the area and, where needed, who decid
   - `autocomplete_match_android.cc` is unchecked.
 
 **Behaviour to confirm**
-- **WebUI omnibox popup.** It is on by default in 159. The Ask Jatter row is untested there, and the WebUI popup's compose button still shows AI Mode text and icon (`omnibox_popup_ui.cc` `PopulateAiModeButtonUiConfig`).
+- **`ContentSettingsRegistryTest.Inheritance` fails (pre-existing, M147).** `RAG_INGESTION` is `INHERIT_IN_INCOGNITO`, and this upstream privacy test allows only a fixed list of inherited types. Nothing leaks (the RAG helpers never attach in Incognito), but decide whether to add it to the test's list or stop inheriting it.
+- **WebUI omnibox popup.** It is on by default in 159. The Ask Jatter row's screen-reader name is tested in the views popup only, and the WebUI popup's compose button still shows AI Mode text and icon (`omnibox_popup_ui.cc` `PopulateAiModeButtonUiConfig`).
 - **RAG page action (new framework).** It now sits left of the bookmark star, and the separator line is gone. It may show in popup windows. With `kWebUIToolbar` on, `ActionIdToMojomPageActionId` hits `NOTREACHED()` until a mojom `PageActionId` exists. `JatterOmniboxLegacyAiModeIconBrowserTest` was removed and needs a replacement.
 - **Android extensions of Ask Jatter's gates, to confirm:** the NTP "+" button is hidden, as is the 3P AI Mode NTP button; Home in a new tab or window opens the NTP. Incognito Home now uses `getNtpUrl(isIncognito)`. The bottom-toolbar suggestion reversal is obsolete: 159 always puts the focused omnibox on top. Update `omnibox-ask-jatter-plan.md` to match.
 - **iOS:** the NTP redesign's own avatar button (`IsNTPRedesignEnabled`) isn't hidden.

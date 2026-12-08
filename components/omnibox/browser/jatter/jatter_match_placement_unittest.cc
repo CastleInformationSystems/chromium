@@ -42,7 +42,7 @@ class JatterMatchPlacementTest : public testing::Test {
   }
 
   AutocompleteMatch Match(AutocompleteProvider* provider,
-                          AutocompleteMatchType::Type type,
+                          omnibox::AutocompleteMatchType type,
                           std::u16string contents,
                           std::string url,
                           int relevance,
